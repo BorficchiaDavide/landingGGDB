@@ -1,0 +1,1021 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Prima della call – GGDB</title>
+<meta name="description" content="Quattro carte da giocare prima della call con GGDB.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231b1c1e'/%3E%3Cpath d='M9 6l7 9v11l-7-9z' fill='%23c5f23a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+<style>
+/*
+ * Domande prima della call, come una partita a carte.
+ * Le carte partono coperte nel mazzo. Si pesca la prima: arriva al centro e si gira.
+ * Si risponde e la si gioca: si tappa (ruota di 90°) e va nella zona "In gioco", da cui si riprende con un tocco.
+ * L'ultima carta è l'invio. Si arriva da un link con ?da=<ID lead>; con &link=1 compare anche la carta "Dove ti troviamo".
+ * Posizioni e animazioni sono calcolate dallo script sugli spazi del tavolo (.slot-*): le carte sono assolute sopra.
+ */
+.page-head .nav-in{max-width:var(--max)}
+.gioco{max-width:var(--max);margin:0 auto;padding:2.5rem 1.5rem 4rem;width:100%}
+.intro h1{margin:0;font-family:var(--cond);font-weight:700;font-size:clamp(2.25rem,5vw,3.25rem);line-height:1.02;letter-spacing:-.005em}
+.intro .lead{margin:.625rem 0 0;color:var(--muted);max-width:34rem}
+
+.tavolo{position:relative;margin-top:2rem;display:grid;grid-template-columns:7.5rem 22rem minmax(0,15rem);grid-template-rows:auto 1fr;grid-template-areas:"mazzo attiva giocate" "cimitero attiva giocate";justify-content:center;column-gap:3rem;padding:2.25rem 2rem 2rem;border-radius:22px;background:radial-gradient(110% 85% at 50% 35%,#27292d 0%,#1f2023 55%,#18191b 100%);box-shadow:inset 0 0 0 1px var(--border)}
+.zona-nome{margin:.625rem 0 0;font-size:.8125rem;color:var(--muted)}
+.zona-mazzo{grid-area:mazzo}
+.slot-mazzo{aspect-ratio:63/88;border:1.5px dashed #3e4044;border-radius:9px}
+.zona-cimitero{grid-area:cimitero;margin-top:1.5rem}
+.slot-cimitero{display:grid;place-items:center;width:100%;aspect-ratio:63/88;padding:0;border:1.5px dashed #3e4044;border-radius:9px;background:none;color:#4a4c51;cursor:pointer}
+.slot-cimitero:disabled{cursor:default}
+.slot-cimitero:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.slot-cimitero svg{width:42%;height:auto}
+/* Le carte scartate restano scoperte nel cimitero, un po' più scure */
+.carta .pcard-front::after{content:"";position:absolute;inset:0;border-radius:inherit;background:#0c0d0e;opacity:0;pointer-events:none;transition:opacity .5s ease}
+.carta.scartata .pcard-front::after{opacity:.5}
+.zona-attiva{grid-area:attiva;display:flex;flex-direction:column;align-items:center;min-width:0}
+.slot-attiva{width:100%;aspect-ratio:63/88}
+.azioni{margin-top:1.25rem;display:flex;flex-direction:column;align-items:center;gap:.625rem;width:100%}
+.gioca{min-height:3.25rem;min-width:12rem;padding:0 1.75rem;border:2px solid var(--accent);border-radius:999px;background:var(--accent);color:var(--accent-text);font-family:var(--cond);font-weight:700;font-size:1.3125rem;letter-spacing:.005em;cursor:pointer;transition:background-color .15s ease,color .15s ease,transform .1s ease-out}
+.gioca:active{transform:scale(.96)}
+.gioca.scarta{background:transparent;color:var(--accent)}
+.gioca:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.gioca[disabled]{opacity:.6;cursor:default}
+.suggerimento{margin:0;min-height:1.3em;font-size:.8125rem;color:var(--muted);text-align:center}
+.zona-giocate{grid-area:giocate;min-width:0}
+.giocate{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.625rem}
+.riprendi{display:flex;align-items:center;gap:.875rem;width:100%;padding:0;border:0;background:none;color:var(--text);text-align:left;font:inherit;cursor:pointer;border-radius:8px}
+.riprendi:disabled{cursor:default}
+.riprendi:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.impronta{flex:none;width:5rem;height:3.6rem;border:1.5px dashed #3e4044;border-radius:7px}
+.riprendi:not(:disabled) .impronta{border-color:transparent}
+.r-testo{min-width:0;display:flex;flex-direction:column;font-size:.875rem;line-height:1.3}
+.r-nome{font-weight:700}
+.r-risp{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.riprendi:disabled .r-testo{visibility:hidden}
+.riprendi:not(:disabled):hover .r-nome{text-decoration:underline;text-underline-offset:3px}
+
+/* Le carte */
+.carta{position:absolute;left:0;top:0;perspective:1600px;transform-origin:50% 50%;transition:transform .75s cubic-bezier(.45,0,.2,1)}
+.carta-in{position:relative;width:100%;height:100%;transform-style:preserve-3d;transition:transform .75s cubic-bezier(.45,0,.2,1)}
+.carta.coperta .carta-in{transform:rotateY(180deg)}
+.carta[inert]{pointer-events:none}
+.senza-anim .carta,.senza-anim .carta-in{transition:none !important}
+.carta .pcard-front{gap:7px;padding:10px;box-shadow:0 18px 32px -18px rgba(0,0,0,.8)}
+.carta .pcard-back{box-shadow:0 18px 32px -18px rgba(0,0,0,.8)}
+.carta .pcard-name{font-size:1.4375rem}
+.carta .pc-art{aspect-ratio:3/1}
+.carta .pc-art svg{display:block;width:100%;height:100%}
+.carta .pc-set{fill:var(--sheet-ink)}
+.carta .pc-text{gap:.75rem;padding:12px 12px 11px;overflow:auto}
+.carta .pc-rule{font-size:1.0625rem;line-height:1.3}
+.carta fieldset{margin:0;padding:0;border:0;min-width:0;flex:1;min-height:0;display:flex;flex-direction:column;gap:7px}
+.carta .opt-row{display:flex;flex-wrap:wrap;gap:.375rem}
+.carta .opt-btn span{min-height:2.375rem;padding:0 .75rem;font-size:.875rem}
+.carta .opt-btn input:checked+span{animation:presa .22s ease-out}
+@keyframes presa{50%{transform:scale(1.07)}}
+.carta input[type=text],.carta textarea{width:100%;background:#fff;border:1px solid var(--sheet-edge);border-radius:var(--radius);padding:.6875rem .8125rem;color:var(--sheet-ink);min-height:var(--touch);font:inherit;font-size:1rem;caret-color:var(--sheet-ink)}
+.carta textarea{resize:none;min-height:7.5rem}
+.carta input:focus,.carta textarea:focus{outline:2px solid var(--sheet-ink);outline-offset:1px}
+.carta input::placeholder,.carta textarea::placeholder{color:#6b6761}
+.carta [aria-invalid="true"]{border-color:var(--sheet-danger);box-shadow:inset 0 0 0 1px var(--sheet-danger)}
+.carta .consent label{font-size:.8125rem}
+.carta .err{margin:0}
+.carta .field label.pc-rule{color:var(--sheet-ink)}
+/* Carta 2: si spunta il canale (verde) o lo si toglie (rosso); spuntato chiede l'account; salvato diventa una bolla
+   nell'illustrazione e libera la lista. Toccando la bolla torna riga. In fondo "Altro", all'infinito.
+   I campi stanno a 16px: sotto, iPhone ingrandisce la pagina quando li tocchi. */
+.canali{display:flex;flex-direction:column;gap:.375rem;overflow:auto;margin:0 -4px;padding:2px 4px}
+.canale{display:grid;grid-template-columns:minmax(0,1fr) 2.5rem 2.5rem;gap:.375rem;align-items:center;animation:entra .3s cubic-bezier(.3,1.3,.5,1) both}
+.canale.ok{grid-template-columns:minmax(0,max-content) minmax(5.5rem,1fr) 2.5rem 2.5rem}
+.canale.altro{grid-template-columns:minmax(0,1fr) 2.5rem}
+.canale.esce{animation:esce .22s ease-in both}
+@keyframes entra{from{opacity:0;transform:translateY(-6px) scale(.96)}}
+@keyframes esce{to{opacity:0;transform:scale(.9)}}
+.c-nome{display:flex;align-items:center;gap:.25rem;min-width:0;min-height:2.5rem;padding:0 .75rem;border:1.5px solid var(--sheet-edge);border-radius:999px;color:var(--sheet-ink);font-size:.875rem;font-weight:700;line-height:1.1}
+.c-nome span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.canale.ok .c-nome{max-width:6rem;padding:0 .625rem 0 .5rem;border-color:var(--sheet-ink);background:var(--accent);color:var(--accent-text);font-size:.8125rem;animation:presa .22s ease-out}
+.c-nome svg{flex:none}
+.si,.cestino{display:grid;place-items:center;width:2.5rem;height:2.5rem;padding:0;border-radius:50%;cursor:pointer;transition:background-color .15s ease,color .15s ease}
+.si{border:1.5px solid var(--sheet-ink);background:var(--accent);color:var(--accent-text)}
+.cestino{border:1.5px solid var(--sheet-danger);background:var(--sheet-field);color:var(--sheet-danger)}
+.si:active,.cestino:active{transform:scale(.92)}
+@media (hover:hover){.si:hover{background:#d8fb6a}.cestino:hover{background:var(--sheet-danger);color:#fff}}
+.si:focus-visible,.cestino:focus-visible{outline:2px solid var(--sheet-ink);outline-offset:2px}
+.carta .canale input[type=text]{min-height:2.5rem;padding:.375rem .75rem;font-size:1rem}
+.carta .canale input.c-libero{border-radius:999px;border:1.5px dashed var(--sheet-edge);background:transparent;font-weight:700}
+.carta .canale input.c-libero::placeholder{color:var(--sheet-muted);font-weight:700}
+.arte-bolle{position:relative}
+.arte-bolle.piena .attesa{display:none}
+.bolle{position:absolute;inset:0;display:flex;flex-wrap:wrap;align-content:center;justify-content:center;gap:.375rem;padding:.5rem .625rem;overflow:hidden}
+.bolla{display:inline-flex;align-items:center;gap:.3125rem;max-width:100%;min-height:2rem;padding:0 .625rem 0 .25rem;border:1.5px solid #141516;border-radius:999px;background:var(--sheet-bg);color:var(--sheet-ink);font:inherit;font-size:.8125rem;font-weight:600;line-height:1;cursor:pointer;box-shadow:0 3px 0 #000;animation:bolla .4s cubic-bezier(.3,1.5,.5,1) both}
+.bolla b{display:grid;place-items:center;min-width:1.5rem;height:1.5rem;padding:0 .3125rem;border-radius:999px;background:var(--accent);color:var(--accent-text);font-family:var(--cond);font-size:.875rem;font-weight:700}
+.bolla span{min-width:0;max-width:7.5rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bolle.tante .bolla{padding:0 .25rem}
+.bolle.tante .bolla span{display:none}
+.bolle.strette{gap:.25rem;padding:.25rem .5rem}
+.bolle.strette .bolla{min-height:1.625rem;border-width:1px;box-shadow:0 2px 0 #000}
+.bolle.strette .bolla b{min-width:1.25rem;height:1.25rem;font-size:.8125rem}
+.bolla:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (hover:hover){.bolla:hover{transform:translateY(-1px)}}
+@keyframes bolla{from{opacity:0;transform:scale(.3)}}
+/* Carta 4: dieci opzioni, un filo più strette */
+.carta-fitta .opt-btn span{min-height:2.125rem;padding:0 .625rem;font-size:.8125rem}
+.carta-fitta .opt-row{gap:.3125rem}
+.carta-fitta .pc-art{aspect-ratio:5/1}
+.carta-fitta .pc-text{gap:.5rem}
+/* Le immagini delle carte 1-3 si compongono con le scelte: ogni oggetto sale dal pavimento */
+.palco .pezzo{transition:transform .45s cubic-bezier(.3,1.3,.5,1)}
+.palco .dentro{transform-box:fill-box;transform-origin:50% 100%;animation:arriva .5s cubic-bezier(.3,1.5,.5,1) both}
+.palco .fermo .dentro{animation:none}
+.palco .via .dentro{animation:parte .25s ease-in both}
+@keyframes arriva{0%{transform:scale(0) translateY(6px)}100%{transform:none}}
+@keyframes parte{to{transform:scale(0)}}
+.palco .attesa{animation:respira 2.4s ease-in-out infinite}
+@keyframes respira{50%{opacity:.55}}
+/* L'ultima carta è la rara del mazzo */
+.carta-fine .pcard-front{border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent),0 18px 32px -18px rgba(0,0,0,.8)}
+.carta-fine .pc-set{fill:var(--accent)}
+.carta-fine .grazie{display:flex;flex-direction:column;gap:.625rem}
+.carta-fine .grazie h2{margin:0;font-family:var(--cond);font-size:1.75rem;line-height:1.05}
+.carta-fine .grazie p{margin:0}
+.carta-fine .grazie a{color:var(--sheet-ink);font-weight:600}
+[hidden]{display:none !important}
+#form-fallito{max-width:22rem;text-align:center;font-size:.9375rem;color:var(--muted)}
+#form-fallito p{margin:0 0 .75rem}
+#form-fallito a{display:inline-flex;align-items:center;min-height:var(--touch);padding:0 1.25rem;border:2px solid var(--accent);border-radius:999px;color:var(--accent);font-weight:700;text-decoration:none}
+.senza-js{margin-top:2rem;color:var(--muted)}
+.senza-js a{color:var(--accent)}
+
+@media (max-width:980px){
+  .tavolo{grid-template-columns:6rem 22rem 5rem;column-gap:1.5rem}
+  .r-testo{display:none}
+}
+@media (max-width:760px){
+  .gioco{padding:1.5rem 1rem 3rem}
+  .intro h1{font-size:1.875rem}
+  .intro .lead{margin-top:.375rem;font-size:.9375rem}
+  .carta .pc-art{aspect-ratio:4/1}
+  .carta .pc-rule{font-size:1rem}
+  .carta-fitta .pc-art{aspect-ratio:6/1}
+  .carta-fitta .opt-btn span{min-height:2rem;padding:0 .5625rem}
+  .tavolo{margin-top:1.25rem;grid-template-columns:auto auto minmax(0,1fr);grid-template-rows:auto;grid-template-areas:"mazzo cimitero giocate" "attiva attiva attiva";align-items:center;column-gap:.5rem;row-gap:1.25rem;padding:.875rem .75rem 1.25rem;border-radius:16px}
+  .slot-mazzo,.slot-cimitero{width:2.4rem;border-radius:5px}
+  .zona-cimitero{margin:0}
+  .zona-nome{display:none}
+  .giocate{flex-direction:row;justify-content:flex-end;gap:.25rem}
+  .impronta{width:2.375rem;height:1.7rem;border-radius:5px}
+  .slot-attiva{max-width:22rem}
+}
+@media (max-width:380px){
+  .carta .pcard-front{padding:8px;gap:5px}
+  .carta fieldset{gap:5px}
+  .carta .pcard-name{font-size:1.25rem}
+  .carta .pc-art{aspect-ratio:5/1}
+  .carta-fitta .pc-art{aspect-ratio:9/1}
+  .carta .arte-bolle{aspect-ratio:4/1}
+  .carta .pc-text{gap:.5rem;padding:9px 10px}
+  .carta .opt-btn span{min-height:2.125rem;padding:0 .625rem;font-size:.8125rem}
+  .carta-fitta .opt-btn span{min-height:1.875rem;padding:0 .5rem;font-size:.78rem}
+  .carta textarea{min-height:5rem}
+  .carta .pc-flavor{padding-top:.375rem;font-size:.75rem}
+  .canale{grid-template-columns:minmax(0,1fr) 2.375rem 2.375rem}
+  .canale.ok{grid-template-columns:minmax(0,max-content) minmax(5rem,1fr) 2.375rem 2.375rem}
+  .canale.ok .c-nome{max-width:5rem;padding:0 .5rem 0 .375rem}
+  .canale.altro{grid-template-columns:minmax(0,1fr) 2.375rem}
+  .si,.cestino{width:2.375rem;height:2.375rem}
+}
+@media (prefers-reduced-motion:reduce){
+  .carta,.carta-in,.gioca{transition:none !important}
+  .carta .opt-btn input:checked+span,.canale,.canale.esce,.canale.ok .c-nome,.bolla,.palco .dentro,.palco .via .dentro,.palco .attesa{animation:none}
+  .palco .pezzo{transition:none}
+}
+</style>
+</head>
+<body style="display:flex;flex-direction:column">
+<header class="page-head"><div class="nav-in"><a class="brand" href="./" aria-label="GGDB – vai alla pagina principale"><svg class="logo" role="img" aria-label="GGDB" width="105" height="26" viewBox="0 -2 404 104"><g class="g"><path d="M86 11 H30 A19 19 0 0 0 11 30 V70 A19 19 0 0 0 30 89 H60 A19 19 0 0 0 79 70 V52 H50"></path><path d="M186 11 H130 A19 19 0 0 0 111 30 V70 A19 19 0 0 0 130 89 H160 A19 19 0 0 0 179 70 V52 H150"></path><path stroke-linejoin="miter" d="M211 11 V89 H260 A19 19 0 0 0 279 70 V30 A19 19 0 0 0 260 11 Z"></path></g><path class="d" d="M300 0 H365.5 A30.5 30.5 0 0 1 389 50 A30.5 30.5 0 0 1 365.5 100 H300 V44 L322 72 V78 H365.5 A8.5 8.5 0 0 0 365.5 61 H328 V39 H365.5 A8.5 8.5 0 0 0 365.5 22 H317 Z"></path><path class="m" d="M300 7 L322 35 V64 L300 36 Z"></path></svg></a></div></header>
+
+<main class="grow">
+<div class="gioco">
+
+<div class="intro">
+<h1 id="titolo">Quattro carte prima della call</h1>
+<p class="lead">Rispondi e gioca la carta. In due minuti hai finito.</p>
+</div>
+
+<noscript><p class="senza-js">Questa pagina ha bisogno di JavaScript. Se preferisci, scrivici su <a href="https://wa.me/393336397137">WhatsApp</a>.</p></noscript>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+<linearGradient id="cielo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0f1011"/><stop offset="1" stop-color="#1d1e21"/></linearGradient>
+<radialGradient id="alone" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#c5f23a" stop-opacity=".28"/><stop offset="1" stop-color="#c5f23a" stop-opacity="0"/></radialGradient>
+<symbol id="scena" viewBox="0 0 300 100"><rect width="300" height="62" fill="url(#cielo)"/><rect y="62" width="300" height="38" fill="#141516"/>
+<g stroke="#27292c" stroke-width="1"><line x1="150" y1="62" x2="-330" y2="100"/><line x1="150" y1="62" x2="-270" y2="100"/><line x1="150" y1="62" x2="-210" y2="100"/><line x1="150" y1="62" x2="-150" y2="100"/><line x1="150" y1="62" x2="-90" y2="100"/><line x1="150" y1="62" x2="-30" y2="100"/><line x1="150" y1="62" x2="30" y2="100"/><line x1="150" y1="62" x2="90" y2="100"/><line x1="150" y1="62" x2="150" y2="100"/><line x1="150" y1="62" x2="210" y2="100"/><line x1="150" y1="62" x2="270" y2="100"/><line x1="150" y1="62" x2="330" y2="100"/><line x1="150" y1="62" x2="390" y2="100"/><line x1="150" y1="62" x2="450" y2="100"/><line x1="150" y1="62" x2="510" y2="100"/><line x1="150" y1="62" x2="570" y2="100"/><line x1="150" y1="62" x2="630" y2="100"/><line x1="0" y1="68" x2="300" y2="68"/><line x1="0" y1="77" x2="300" y2="77"/><line x1="0" y1="90" x2="300" y2="90"/></g>
+<g fill="#6a6b71"><circle cx="24" cy="12" r="1.2"/><circle cx="62" cy="34" r=".8"/><circle cx="96" cy="9" r=".8"/><circle cx="214" cy="14" r="1.2"/><circle cx="248" cy="40" r=".8"/><circle cx="276" cy="10" r=".8"/><circle cx="40" cy="52" r=".8"/><circle cx="268" cy="55" r="1.2"/></g>
+<ellipse cx="150" cy="66" rx="80" ry="26" fill="url(#alone)"/></symbol>
+</defs></svg>
+<form id="f" novalidate>
+<input type="checkbox" name="botcheck" style="display:none" tabindex="-1" autocomplete="off" aria-hidden="true">
+
+<div class="tavolo" id="tavolo">
+
+<div class="zona-mazzo"><div class="slot-mazzo" id="slot-mazzo"></div><p class="zona-nome"><span id="n-mazzo">0</span> nel mazzo</p></div>
+
+<div class="zona-cimitero"><button type="button" class="slot-cimitero" id="cimitero" disabled aria-label="Cimitero vuoto"><svg viewBox="0 0 24 30" aria-hidden="true"><path d="M4 28V11a8 8 0 0 1 16 0v17zM2 28h20M12 9v8M9 12h6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><p class="zona-nome"><span id="n-cimitero">0</span> al cimitero</p></div>
+
+<div class="zona-attiva">
+<div class="slot-attiva" id="slot-attiva"></div>
+<div class="azioni">
+<button type="submit" class="gioca scarta" id="gioca">Scarta</button>
+<p class="suggerimento" id="stato" aria-live="polite"></p>
+</div>
+</div>
+
+<div class="zona-giocate">
+<ol class="giocate" id="giocate">
+<li data-k="dove"><button type="button" class="riprendi" disabled><span class="impronta"></span><span class="r-testo"><span class="r-nome">Dove vendi</span><span class="r-risp"></span></span></button></li>
+<li data-k="link"><button type="button" class="riprendi" disabled><span class="impronta"></span><span class="r-testo"><span class="r-nome">Dove ti troviamo</span><span class="r-risp"></span></span></button></li>
+<li data-k="strumenti"><button type="button" class="riprendi" disabled><span class="impronta"></span><span class="r-testo"><span class="r-nome">Con cosa lavori</span><span class="r-risp"></span></span></button></li>
+<li data-k="tempo"><button type="button" class="riprendi" disabled><span class="impronta"></span><span class="r-testo"><span class="r-nome">Dove perdi tempo</span><span class="r-risp"></span></span></button></li>
+<li data-k="mossa"><button type="button" class="riprendi" disabled><span class="impronta"></span><span class="r-testo"><span class="r-nome">La prima mossa</span><span class="r-risp"></span></span></button></li>
+</ol>
+<p class="zona-nome">In gioco</p>
+</div>
+
+<!-- Le carte. data-campo è il nome della risposta nella mail e nel CRM. -->
+<div class="carta coperta" data-k="dove" data-campo="Dove vende"><div class="carta-in">
+<div class="pcard-front"><fieldset aria-labelledby="q-1">
+<div class="pc-head"><h2 class="pcard-name" tabindex="-1">Dove vendi</h2><span class="pc-cost" aria-hidden="true"></span></div>
+<div class="pc-art" aria-hidden="true"><svg viewBox="0 0 300 100" preserveAspectRatio="xMidYMid slice"><use href="#scena"/><g class="palco" data-palco="dove"></g></svg></div>
+<p class="pc-type"><span>Canali</span><svg class="pc-set" aria-hidden="true" viewBox="296 3 30 65"><path d="M300 7 L322 35 V64 L300 36 Z"></path></svg></p>
+<div class="pc-text">
+<p class="pc-rule" id="q-1">Dove vendi le carte oggi?</p>
+<div class="opt-row">
+<label class="opt-btn"><input type="checkbox" value="Negozio" data-art="negozio"><span>Negozio</span></label>
+<label class="opt-btn"><input type="checkbox" value="E-commerce" data-art="ecommerce"><span>E-commerce</span></label>
+<label class="opt-btn"><input type="checkbox" value="Cardmarket" data-art="cardmarket"><span>Cardmarket</span></label>
+<label class="opt-btn"><input type="checkbox" value="CardTrader" data-art="cardtrader"><span>CardTrader</span></label>
+<label class="opt-btn"><input type="checkbox" value="eBay" data-art="ebay"><span>eBay</span></label>
+<label class="opt-btn"><input type="checkbox" value="Vinted" data-art="vinted"><span>Vinted</span></label>
+<label class="opt-btn"><input type="checkbox" value="Fiere" data-art="fiere"><span>Fiere</span></label>
+<label class="opt-btn"><input type="checkbox" value="Social e live" data-art="social"><span>Social e live</span></label>
+</div>
+<p class="pc-flavor">Anche più di uno.</p>
+</div>
+<p class="pc-foot"><span aria-hidden="true">GGDB</span><span class="pc-n"></span></p>
+</fieldset></div>
+<div class="pcard-back" aria-hidden="true"></div>
+</div></div>
+
+<div class="carta coperta" data-k="link" data-campo="Dove trovarlo"><div class="carta-in">
+<div class="pcard-front"><fieldset aria-labelledby="q-link">
+<div class="pc-head"><h2 class="pcard-name" tabindex="-1">Dove ti troviamo</h2><span class="pc-cost" aria-hidden="true"></span></div>
+<div class="pc-art arte-bolle" id="arte-link"><svg viewBox="0 0 300 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><use href="#scena"/><g class="attesa"></g></svg><div class="bolle" id="bolle" role="group" aria-label="Canali salvati: toccane uno per cambiarlo"></div></div>
+<p class="pc-type"><span>Link</span><svg class="pc-set" aria-hidden="true" viewBox="296 3 30 65"><path d="M300 7 L322 35 V64 L300 36 Z"></path></svg></p>
+<div class="pc-text">
+<p class="pc-rule" id="q-link">Dove ti troviamo adesso?</p>
+<div class="canali" id="canali" role="group" aria-labelledby="q-link"></div>
+<p class="pc-flavor">Spunta i canali che usi e scrivi l'account.</p>
+</div>
+<p class="pc-foot"><span aria-hidden="true">GGDB</span><span class="pc-n"></span></p>
+</fieldset></div>
+<div class="pcard-back" aria-hidden="true"></div>
+</div></div>
+
+<div class="carta coperta" data-k="strumenti" data-campo="Con cosa lavora"><div class="carta-in">
+<div class="pcard-front"><fieldset aria-labelledby="q-2">
+<div class="pc-head"><h2 class="pcard-name" tabindex="-1">Con cosa lavori</h2><span class="pc-cost" aria-hidden="true"></span></div>
+<div class="pc-art" aria-hidden="true"><svg viewBox="0 0 300 100" preserveAspectRatio="xMidYMid slice"><use href="#scena"/><g class="palco" data-palco="strumenti"></g></svg></div>
+<p class="pc-type"><span>Strumenti</span><svg class="pc-set" aria-hidden="true" viewBox="296 3 30 65"><path d="M300 7 L322 35 V64 L300 36 Z"></path></svg></p>
+<div class="pc-text">
+<p class="pc-rule" id="q-2">Dove tieni il conto di carte, prezzi e ordini?</p>
+<div class="opt-row">
+<label class="opt-btn"><input type="checkbox" value="Excel o Google Fogli" data-art="fogli"><span>Excel o Google Fogli</span></label>
+<label class="opt-btn"><input type="checkbox" value="Un gestionale" data-art="gestionale"><span>Un gestionale</span></label>
+<label class="opt-btn"><input type="checkbox" value="Cardmarket o CardTrader" data-art="cmct"><span>Cardmarket o CardTrader</span></label>
+<label class="opt-btn"><input type="checkbox" value="Carta e penna" data-art="quaderno"><span>Carta e penna</span></label>
+<label class="opt-btn"><input type="checkbox" value="A memoria" data-art="memoria"><span>A memoria</span></label>
+</div>
+</div>
+<p class="pc-foot"><span aria-hidden="true">GGDB</span><span class="pc-n"></span></p>
+</fieldset></div>
+<div class="pcard-back" aria-hidden="true"></div>
+</div></div>
+
+<div class="carta carta-fitta coperta" data-k="tempo" data-campo="Cosa porta via tempo"><div class="carta-in">
+<div class="pcard-front"><fieldset aria-labelledby="q-3">
+<div class="pc-head"><h2 class="pcard-name" tabindex="-1">Dove perdi tempo</h2><span class="pc-cost" aria-hidden="true"></span></div>
+<div class="pc-art" aria-hidden="true"><svg viewBox="0 0 300 100" preserveAspectRatio="xMidYMid slice"><use href="#scena"/><g data-statico="clessidra" data-h="50"></g></svg></div>
+<p class="pc-type"><span>Tempo</span><svg class="pc-set" aria-hidden="true" viewBox="296 3 30 65"><path d="M300 7 L322 35 V64 L300 36 Z"></path></svg></p>
+<div class="pc-text">
+<p class="pc-rule" id="q-3">Cosa ti ruba più tempo?</p>
+<div class="opt-row">
+<label class="opt-btn"><input type="checkbox" value="Valutare collezioni"><span>Valutare collezioni</span></label>
+<label class="opt-btn"><input type="checkbox" value="Caricare le carte"><span>Caricare le carte</span></label>
+<label class="opt-btn"><input type="checkbox" value="Aggiornare i prezzi"><span>Aggiornare i prezzi</span></label>
+<label class="opt-btn"><input type="checkbox" value="Trovare le carte"><span>Trovare le carte</span></label>
+<label class="opt-btn"><input type="checkbox" value="Ordini e spedizioni"><span>Ordini e spedizioni</span></label>
+<label class="opt-btn"><input type="checkbox" value="Allineare le disponibilità"><span>Allineare le disponibilità</span></label>
+<label class="opt-btn"><input type="checkbox" value="Rispondere ai clienti"><span>Rispondere ai clienti</span></label>
+<label class="opt-btn"><input type="checkbox" value="Fatture e conti"><span>Fatture e conti</span></label>
+<label class="opt-btn"><input type="checkbox" value="Tornei ed eventi"><span>Tornei ed eventi</span></label>
+<label class="opt-btn"><input type="checkbox" value="Post e live"><span>Post e live</span></label>
+</div>
+</div>
+<p class="pc-foot"><span aria-hidden="true">GGDB</span><span class="pc-n"></span></p>
+</fieldset></div>
+<div class="pcard-back" aria-hidden="true"></div>
+</div></div>
+
+<div class="carta coperta" data-k="mossa" data-campo="Prima cosa da non fare più a mano"><div class="carta-in">
+<div class="pcard-front"><fieldset>
+<div class="pc-head"><h2 class="pcard-name" tabindex="-1">La prima mossa</h2><span class="pc-cost" aria-hidden="true"></span></div>
+<div class="pc-art" aria-hidden="true"><svg viewBox="0 0 300 100" preserveAspectRatio="xMidYMid slice"><use href="#scena"/><g data-statico="fulmine" data-h="60"></g></svg></div>
+<p class="pc-type"><span>Obiettivo</span><svg class="pc-set" aria-hidden="true" viewBox="296 3 30 65"><path d="M300 7 L322 35 V64 L300 36 Z"></path></svg></p>
+<div class="pc-text">
+<label class="pc-rule" for="f-mossa">Se domani potessi smettere di fare a mano una cosa, quale sarebbe?</label>
+<textarea id="f-mossa" rows="4"></textarea>
+<p class="pc-flavor">Anche due righe vanno bene.</p>
+</div>
+<p class="pc-foot"><span aria-hidden="true">GGDB</span><span class="pc-n"></span></p>
+</fieldset></div>
+<div class="pcard-back" aria-hidden="true"></div>
+</div></div>
+
+<div class="carta carta-fine coperta" data-k="fine"><div class="carta-in">
+<div class="pcard-front">
+<div class="pc-head"><h2 class="pcard-name" tabindex="-1">Fine turno</h2><span class="pc-cost" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M2.5 7.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+<div class="pc-art" aria-hidden="true"><svg viewBox="0 0 300 100" preserveAspectRatio="xMidYMid slice"><use href="#scena"/><g data-statico="fine" data-h="62"></g></svg></div>
+<p class="pc-type"><span>Invio</span><svg class="pc-set" aria-hidden="true" viewBox="296 3 30 65"><path d="M300 7 L322 35 V64 L300 36 Z"></path></svg></p>
+<div class="pc-text" id="invio">
+<div class="field"><label class="pc-rule" for="f-nome">Il tuo nome, o come ti piace farti chiamare</label><input id="f-nome" type="text" autocomplete="name" placeholder="Facoltativo"></div>
+<div class="consent">
+<input id="f-privacy" type="checkbox">
+<label for="f-privacy">Ho letto l'<a href="privacy.html" target="_blank">informativa privacy</a> e acconsento all'uso delle risposte per preparare la call.</label>
+</div>
+<p class="err" id="err-privacy" hidden>Spunta la casella per inviare.</p>
+<p class="err" id="err-vuoto" hidden>Gioca almeno una carta prima di inviare.</p>
+<p class="pc-flavor">Le leggiamo prima di sentirci.</p>
+</div>
+<div class="pc-text grazie" id="grazie" hidden>
+<h2>Risposte arrivate</h2>
+<p>Grazie. Le leggiamo prima della call, così partiamo da come lavori tu.</p>
+<p class="pc-flavor"><a href="./">Vai alla pagina di GGDB</a></p>
+</div>
+<p class="pc-foot"><span aria-hidden="true">GGDB</span><span>fine</span></p>
+</div>
+<div class="pcard-back" aria-hidden="true"></div>
+</div></div>
+
+</div>
+</form>
+
+</div>
+</main>
+
+<script>
+(function () {
+  var tavolo = document.getElementById('tavolo'), form = document.getElementById('f');
+  var slotAttiva = document.getElementById('slot-attiva'), slotMazzo = document.getElementById('slot-mazzo'), slotCimitero = document.getElementById('cimitero');
+  var bottone = document.getElementById('gioca'), stato = document.getElementById('stato');
+  var nome = document.getElementById('f-nome'), privacy = document.getElementById('f-privacy');
+  var riduci = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var param = new URLSearchParams(location.search);
+  var da = (param.get('da') || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 12);
+  // "Dove ti troviamo" serve solo a chi ha appena cambiato canali: compare con &link=1.
+  if (param.get('link') !== '1') {
+    tavolo.querySelector('.carta[data-k="link"]').remove();
+    tavolo.querySelector('#giocate li[data-k="link"]').remove();
+  }
+
+  // Dorso delle carte: il marchio, come sulla landing.
+  var logo = document.querySelector('.page-head .logo');
+  tavolo.querySelectorAll('.pcard-back').forEach(function (b) {
+    var l = logo.cloneNode(true); l.removeAttribute('role'); l.removeAttribute('aria-label'); b.appendChild(l);
+  });
+
+  var carte = Array.prototype.slice.call(tavolo.querySelectorAll('.carta'));
+  var fine = carte[carte.length - 1];
+  var domande = carte.slice(0, -1);
+  var N = domande.length;
+  var slot = {};
+  tavolo.querySelectorAll('#giocate li').forEach(function (li) { slot[li.dataset.k] = li; });
+  var PAROLE = ['', 'Una carta', 'Due carte', 'Tre carte', 'Quattro carte', 'Cinque carte'];
+  document.getElementById('titolo').textContent = PAROLE[N] + ' prima della call';
+  domande.forEach(function (c, i) {
+    c.querySelector('.pc-cost').textContent = i + 1;
+    c.querySelector('.pc-n').textContent = (i + 1) + '/' + N;
+  });
+
+  var giocata = {}, cimitero = [], attiva = domande[0], spedito = false;
+
+  // ---- Disegni isometrici. Ogni oggetto ha la base in (0,0) e si scala con il palco.
+  var CO = Math.cos(Math.PI / 6);
+  function xy(x, y, z) { return [(x - y) * CO, (x + y) * .5 - z]; }
+  function P(x, y, z) { var p = xy(x, y, z); return p[0].toFixed(2) + ',' + p[1].toFixed(2); }
+  function poli(pts, fill) { return '<polygon points="' + pts.join(' ') + '" fill="' + fill + '" stroke="#141516" stroke-width=".7" stroke-linejoin="round"/>'; }
+  var T = {
+    dark: ['#45474c', '#2e3034', '#232427'], cream: ['#fbf9f3', '#e4e0d6', '#c9c5ba'],
+    lime: ['#dcfa6e', '#c5f23a', '#93b726'], wood: ['#c9a27a', '#a8805a', '#86633f'], red: ['#ff7a66', '#ef4f3a', '#c33a28']
+  };
+  function cubo(x, y, z, w, d, h, c) {
+    return poli([P(x + w, y, z), P(x + w, y + d, z), P(x + w, y + d, z + h), P(x + w, y, z + h)], c[2]) +
+           poli([P(x, y + d, z), P(x + w, y + d, z), P(x + w, y + d, z + h), P(x, y + d, z + h)], c[1]) +
+           poli([P(x, y, z + h), P(x + w, y, z + h), P(x + w, y + d, z + h), P(x, y + d, z + h)], c[0]);
+  }
+  function facciaY(y, x1, x2, z1, z2, f) { return poli([P(x1, y, z1), P(x2, y, z1), P(x2, y, z2), P(x1, y, z2)], f); }
+  // disegno piano appoggiato su una faccia: u verso destra, v verso il basso
+  function mat(a, b, c, d, p) { return '<g transform="matrix(' + [a, b, c, d, p[0], p[1]].map(function (n) { return +n.toFixed(3); }).join(' ') + ')">'; }
+  function suY(y, x0, z0, dentro) { return mat(CO, .5, 0, 1, xy(x0, y, z0)) + dentro + '</g>'; }
+  function suX(x, y0, z0, dentro) { return mat(CO, -.5, 0, 1, xy(x, y0, z0)) + dentro + '</g>'; }
+  function sopra(z, x0, y0, dentro) { return mat(CO, .5, -CO, .5, xy(x0, y0, z)) + dentro + '</g>'; }
+  function testo(x, y, s, t, f) { return '<text x="' + x + '" y="' + y + '" text-anchor="middle" font-family="Barlow Condensed, sans-serif" font-weight="700" font-size="' + s + '" fill="' + (f || '#141516') + '">' + t + '</text>'; }
+  function linea(a, b, w, c) { var p = a.split(','), q = b.split(','); return '<line x1="' + p[0] + '" y1="' + p[1] + '" x2="' + q[0] + '" y2="' + q[1] + '" stroke="' + (c || '#2e3034') + '" stroke-width="' + (w || 1.2) + '" stroke-linecap="round"/>'; }
+  var BORDO = 'stroke="#141516" stroke-width=".6" stroke-linejoin="round"';
+
+  var ISO = {
+    negozio: function () {
+      var s = cubo(0, 0, 0, 22, 14, 15, T.dark);
+      s += facciaY(14, 2, 12, 3, 10.5, '#fbf9f3');
+      s += facciaY(14, 3.2, 5.6, 4, 8, '#c5f23a') + facciaY(14, 6.4, 8.8, 4, 8, '#2e3034') + facciaY(14, 9.6, 11, 4, 8, '#c5f23a');
+      s += facciaY(14, 14, 20, 0, 10, '#c5f23a') + facciaY(14, 18.4, 19.2, 4.5, 5.5, '#141516');
+      for (var i = 0; i < 6; i++) { var a = i * 22 / 6, b = (i + 1) * 22 / 6;
+        s += poli([P(a, 14, 14), P(b, 14, 14), P(b, 19, 11), P(a, 19, 11)], i % 2 ? '#fbf9f3' : '#c5f23a'); }
+      s += cubo(5, 3, 15, 12, 2, 5, T.cream);
+      s += facciaY(5, 7, 15, 16.5, 18.5, '#c5f23a');
+      return s;
+    },
+    ecommerce: function () {
+      var s = cubo(0, 0, 0, 24, 17, 1.6, T.dark);
+      s += sopra(1.6, 3, 6, '<rect width="18" height="6.5" rx=".6" fill="#232427"/><g fill="#45474c"><rect x=".8" y=".8" width="16.4" height="1.3"/><rect x=".8" y="2.6" width="16.4" height="1.3"/><rect x=".8" y="4.4" width="16.4" height="1.3"/></g><rect x="6" y="8" width="6" height="4" rx=".5" fill="#232427"/>');
+      s += cubo(0, 0, 1.6, 24, 1.4, 16, T.dark);
+      s += suY(1.4, 1.5, 16.4, '<rect width="21" height="13" fill="#fbf9f3"/><rect width="21" height="2.4" fill="#c5f23a"/>' +
+        '<path d="M5.5 5h2l1.8 4.8h6.6l1.4-3.4H8.1" fill="none" stroke="#141516" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>' +
+        '<circle cx="9.8" cy="11.3" r=".9" fill="#141516"/><circle cx="15" cy="11.3" r=".9" fill="#141516"/><circle cx="17.6" cy="4.4" r="1.6" fill="#ef4f3a"/>');
+      return s;
+    },
+    cardmarket: function () {
+      var s = cubo(0, 0, 0, 22, 14, 1.6, T.cream) + cubo(1.5, .6, 1.6, 22, 14, 1.6, T.cream) + cubo(.4, 1.2, 3.2, 22, 14, 1.6, T.cream);
+      s += sopra(4.8, .4, 1.2, '<path d="M0 0L11 7.5L22 0" fill="none" stroke="#c9c5ba" stroke-width=".8"/><rect x="16.5" y="9" width="4" height="3.6" fill="#c5f23a" ' + BORDO + '/><circle cx="4" cy="11" r="1.6" fill="#ef4f3a"/>');
+      s += cubo(7, 7, 4.8, 9, .8, 13, T.dark);
+      s += suY(7.8, 7, 17.8, '<rect x=".8" y=".8" width="7.4" height="11.4" rx=".6" fill="#c5f23a"/>' + testo(4.5, 8.4, 6, 'CM'));
+      return s;
+    },
+    cardtrader: function () {
+      var s = cubo(0, 0, 0, 18, 16, 13, T.wood);
+      s += sopra(13, 7.5, 0, '<rect width="3" height="16" fill="#c5f23a" ' + BORDO + '/>');
+      s += suY(16, 7.5, 13, '<rect width="3" height="4" fill="#c5f23a" ' + BORDO + '/>');
+      s += suY(16, 1.5, 10, '<rect width="5.5" height="6.5" fill="#fbf9f3" ' + BORDO + '/>' + testo(2.75, 5.3, 4.6, 'CT'));
+      s += suX(18, 12, 10, '<path d="M2 6V1.5M.6 3L2 1.5 3.4 3M6 6V1.5M4.6 3L6 1.5 7.4 3" fill="none" stroke="#141516" stroke-width=".7" stroke-linecap="round" stroke-linejoin="round"/>');
+      return s;
+    },
+    ebay: function () {
+      var s = cubo(0, 0, 0, 16, 16, 3.5, T.wood) + cubo(2, 2, 3.5, 12, 12, 1, T.dark);
+      var m = '<g transform="rotate(-32 11 12)"><rect x="10.1" y="9" width="1.8" height="14" rx=".9"/><rect x="3" y="2" width="16" height="7.5" rx="1.8"/></g>';
+      var anelli = '<g transform="rotate(-32 11 12)" fill="#86633f"><rect x="5.6" y="2" width="1.3" height="7.5"/><rect x="15.1" y="2" width="1.3" height="7.5"/></g>';
+      for (var i = 0; i < 4; i++) s += suY(7 + i * .6, -3, 30, '<g fill="' + (i < 3 ? '#86633f' : '#c9a27a') + '" stroke="#141516" stroke-width=".6" stroke-linejoin="round">' + m + '</g>' + (i === 3 ? anelli : ''));
+      s += linea(P(-3, 10, 6), P(-6, 13, 8), 1.2, '#c5f23a') + linea(P(-2, 14, 4), P(-6, 18, 4), 1.2, '#c5f23a') + linea(P(18, 0, 7), P(22, -2, 10), 1.2, '#c5f23a');
+      return s;
+    },
+    vinted: function () {
+      var s = cubo(-1.5, -3, 0, 4.2, 7, 1, T.dark) + cubo(20.5, -3, 0, 4.2, 7, 1, T.dark);
+      s += cubo(0, 0, 1, 1.2, 1.2, 25, T.dark) + cubo(22, 0, 1, 1.2, 1.2, 25, T.dark) + cubo(0, 0, 25, 23.2, 1.2, 1.2, T.dark);
+      var maglia = 'M3 4.5L7 2.5Q9 4.5 11 2.5L15 4.5L17 8.5L14 9.5V19H4V9.5L1 8.5Z';
+      s += suY(1.2, 2, 25, '<path d="M9 0v2.5" stroke="#2e3034" stroke-width=".8"/><path d="' + maglia + '" fill="#fbf9f3" ' + BORDO + '/>');
+      s += suY(1.6, 9, 25, '<path d="M9 0v2.5" stroke="#2e3034" stroke-width=".8"/><path d="' + maglia + '" fill="#c5f23a" ' + BORDO + '/><path d="M12 9.5l3 3" stroke="#141516" stroke-width=".5"/><rect x="13.2" y="11.4" width="4.2" height="3" rx=".5" fill="#ef4f3a" ' + BORDO + '/>');
+      return s;
+    },
+    fiere: function () {
+      var s = '';
+      s += cubo(0, 0, 0, 1.2, 1.2, 22, T.dark) + cubo(22, 0, 0, 1.2, 1.2, 22, T.dark);
+      s += cubo(1, 4, 0, 22, 9, 7, T.lime);
+      s += facciaY(13, 1, 23, 5.5, 7, '#93b726');
+      s += cubo(3, 6, 7, 4, 3, 2, T.cream) + cubo(3.3, 6.3, 9, 4, 3, 1.4, T.cream);
+      s += cubo(9.5, 5.5, 7, 6, 5, .8, T.dark);
+      s += cubo(17, 6, 7, 4, 3, 3, T.red);
+      s += cubo(0, 13, 0, 1.2, 1.2, 19, T.dark) + cubo(22, 13, 0, 1.2, 1.2, 19, T.dark);
+      for (var i = 0; i < 6; i++) { var a = i * 23.2 / 6, b = (i + 1) * 23.2 / 6;
+        s += poli([P(a, -1, 23), P(b, -1, 23), P(b, 16, 19.5), P(a, 16, 19.5)], i % 2 ? '#fbf9f3' : '#c5f23a'); }
+      s += facciaY(16, 3, 20, 15.5, 19.5, '#2e3034');
+      s += facciaY(16.01, 5, 18, 17, 18, '#c5f23a');
+      return s;
+    },
+    social: function () {
+      var s = linea(P(10, 10, 12), P(3, 12, 0), 1.6) + linea(P(10, 10, 12), P(15, 15, 0), 1.6) + linea(P(10, 10, 12), P(12, 4, 0), 1.6);
+      s += cubo(2, 9, 12, 16, 1.8, 24, T.dark);
+      s += facciaY(10.8, 3.2, 16.8, 13.5, 34.5, '#fbf9f3');
+      s += facciaY(10.81, 6.2, 13.8, 19, 29, '#c5f23a');
+      s += poli([P(8.8, 10.8, 21), P(8.8, 10.8, 27), P(12.4, 10.8, 24)], '#141516');
+      s += facciaY(10.81, 4, 9.5, 31, 33.5, '#ef4f3a');
+      s += cubo(18.5, 7, 28, 3.2, 3.2, 3.2, T.red) + cubo(-2.5, 12, 35, 2.8, 2.8, 2.8, T.lime) + cubo(19, 9, 37, 2.2, 2.2, 2.2, T.lime);
+      return s;
+    },
+    fogli: function () {
+      var griglia = '<rect width="18" height="23" fill="#fbf9f3"/><rect width="18" height="3" fill="#c5f23a"/>' +
+        '<g stroke="#c9c5ba" stroke-width=".5"><path d="M6 3v20M12 3v20M0 6.5h18M0 10h18M0 13.5h18M0 17h18M0 20.5h18"/></g>' +
+        '<rect x="12" y="6.5" width="6" height="3.5" fill="#dcfa6e"/><rect x="6" y="13.5" width="6" height="3.5" fill="#ff7a66"/><rect x="12" y="17" width="6" height="3.5" fill="#dcfa6e"/>';
+      var s = cubo(5, 0, 0, 18, 1, 24, T.cream) + suY(1, 5, 23.5, '<rect width="18" height="23" fill="#e4e0d6"/>');
+      s += cubo(-1, 2, 0, 21, 5, 1.4, T.dark);
+      s += cubo(0, 4, 1.4, 18, 1, 23, T.cream) + suY(5, 0, 24, griglia);
+      return s;
+    },
+    gestionale: function () {
+      var s = cubo(7, 3, 0, 10, 7, 1.2, T.dark) + cubo(11, 5, 1.2, 2, 1.2, 5, T.dark);
+      s += cubo(0, 6.2, 5, 24, 1.4, 16, T.dark);
+      s += suY(7.6, 1.2, 19.8, '<rect width="21.6" height="13.6" fill="#232427"/><rect width="21.6" height="2.2" fill="#45474c"/><circle cx="1.3" cy="1.1" r=".5" fill="#ef4f3a"/>' +
+        '<g fill="#c5f23a"><rect x="2" y="8" width="2.4" height="4.5"/><rect x="5.5" y="5.5" width="2.4" height="7"/><rect x="9" y="7" width="2.4" height="5.5"/><rect x="12.5" y="4" width="2.4" height="8.5"/></g>' +
+        '<rect x="16.5" y="4" width="3.8" height="1" fill="#fbf9f3"/><rect x="16.5" y="6" width="3.8" height="1" fill="#6a6b71"/><rect x="16.5" y="8" width="3.8" height="1" fill="#6a6b71"/>');
+      return s;
+    },
+    cmct: function () {
+      return '<g transform="translate(-13 -3) scale(.78)">' + ISO.cardmarket() + '</g><g transform="translate(13 4) scale(.78)">' + ISO.cardtrader() + '</g>';
+    },
+    quaderno: function () {
+      var s = cubo(0, 0, 0, 16, 20, 1.8, T.red) + cubo(.8, .8, 1.8, 15, 18.4, 1.4, T.cream);
+      s += sopra(3.2, .8, .8, '<rect width="2" height="18.4" fill="#ef4f3a" opacity=".5"/><g stroke="#c9c5ba" stroke-width=".5"><path d="M3 3h10M3 6h10M3 9h10M3 12h7M3 15h9"/></g>');
+      s += cubo(5, 4, 3.2, 1.4, 13, 1.4, T.lime) + cubo(5, 17, 3.2, 1.4, 1.6, 1.4, T.wood);
+      s += cubo(18, 0, 0, 7, 7, 9, T.dark);
+      s += cubo(19.4, 1.6, 9, 1.4, 1.4, 9, T.lime) + cubo(19.4, 1.6, 18, 1.4, 1.4, 1.4, T.wood);
+      s += cubo(22.2, 2.2, 9, 1.4, 1.4, 6, T.red);
+      s += cubo(20.4, 4.4, 9, 1.4, 1.4, 7.5, T.cream) + cubo(20.4, 4.4, 16.5, 1.4, 1.4, 1.2, T.dark);
+      return s;
+    },
+    memoria: function () {
+      var s = '';
+      for (var i = 0; i < 5; i++) s += cubo(i % 2 ? .6 : 0, i % 2 ? .4 : 0, i * 1.1, 10, 14, 1.1, i === 4 ? T.lime : T.dark);
+      s += sopra(5.5, 0, 0, '<rect x="2" y="2.5" width="6" height="9" rx=".8" fill="none" stroke="#141516" stroke-width=".6"/>');
+      s += suY(7, -10, 33, '<g fill="#fbf9f3" stroke="#141516" stroke-width=".7"><circle cx="11" cy="27" r="1.1"/><circle cx="13" cy="24" r="1.7"/>' +
+        '<path d="M8 19c-4 0-5-5-1.5-6.5C6 8 11 6 13.5 8.5 15 5 21 5 22.5 8.5 26 7 29.5 10 27.8 13.5 30.5 15.5 28.5 20 25 19.5 23.5 22.5 18.5 22.5 17 20 14 22.5 9.5 22 8 19Z"/></g>' +
+        '<rect x="11" y="10.5" width="5" height="7" rx=".6" fill="#c5f23a" stroke="#141516" stroke-width=".5" transform="rotate(-12 13.5 14)"/>' +
+        '<rect x="17" y="10" width="5" height="7" rx=".6" fill="#2e3034" stroke="#141516" stroke-width=".5" transform="rotate(10 19.5 13.5)"/>');
+      return s;
+    },
+    // fissi: clessidra (carta 4), carta col fulmine (carta 5), fine turno
+    clessidra: function () {
+      var s = cubo(1, 1, 0, 16, 16, 2.6, T.wood);
+      s += cubo(14.6, 1.8, 2.6, 1.6, 1.6, 27.4, T.dark);
+      var x = xy(9, 9, 0)[0], t = xy(16, 16, 30)[1] + .5, b = xy(9, 9, 2.6)[1], m = (t + b) / 2, h = m - t;
+      s += '<path d="M' + (x - 7) + ' ' + t + 'h14c0 ' + (h * .55) + '-5.4 ' + (h * .7) + '-5.6 ' + h + 'c.2 ' + (h * .3) + ' 5.6 ' + (h * .45) + ' 5.6 ' + h + 'h-14c0-' + (h * .55) + ' 5.4-' + (h * .7) + ' 5.6-' + h + 'c-.2-' + (h * .3) + '-5.6-' + (h * .45) + '-5.6-' + h + 'z" fill="#fbf9f3" fill-opacity=".18" stroke="#fbf9f3" stroke-width=".8"/>';
+      s += '<path d="M' + (x - 4.6) + ' ' + (t + h * .45) + 'h9.2c-1.4 ' + (h * .3) + '-3.6 ' + (h * .4) + '-4.6 ' + (h * .55) + 'c-1-' + (h * .15) + '-3.2-' + (h * .25) + '-4.6-' + (h * .55) + 'z" fill="#c5f23a"/>';
+      s += '<path d="M' + x + ' ' + (m - .5) + 'v' + (h - 3) + '" stroke="#c5f23a" stroke-width=".8"/>';
+      s += '<path d="M' + (x - 6.4) + ' ' + b + 'c1.5-' + (h * .45) + ' 4-' + (h * .55) + ' 6.4-' + (h * .55) + 's4.9 ' + (h * .1) + ' 6.4 ' + (h * .55) + 'z" fill="#c5f23a"/>';
+      s += cubo(1.8, 14.6, 2.6, 1.6, 1.6, 27.4, T.dark);
+      s += cubo(1, 1, 30, 16, 16, 2.6, T.wood);
+      return s;
+    },
+    fulmine: function () {
+      var s = cubo(0, 0, 0, 16, 1.6, 23, T.dark);
+      s += suY(1.6, 0, 23, '<rect x="1.2" y="1.2" width="13.6" height="20.6" rx="1" fill="#1f2023"/><path d="M10 3.5L4 12.5h4.3l-1.8 7L13 10H8.6z" fill="#c5f23a" stroke="#141516" stroke-width=".5" stroke-linejoin="round"/>');
+      s += suY(1.6, -14, 20, '<path d="M0 2h9M-3 7h12M2 12h7" stroke="#6a6b71" stroke-width="1.2" stroke-linecap="round"/>');
+      return s;
+    },
+    fine: function () {
+      var s = cubo(0, 0, 0, 18, 18, 5, T.dark);
+      s += sopra(5, 0, 0, '<rect x="2" y="2" width="14" height="14" fill="none" stroke="#c5f23a" stroke-width=".8"/>');
+      s += suY(18, 0, 5, '<rect y="1.8" width="18" height="1" fill="#c5f23a"/>');
+      var c = xy(9, 9, 5);
+      s += '<path transform="translate(' + (c[0] - 8).toFixed(2) + ' ' + (c[1] - 47).toFixed(2) + ')" d="M0 0L16 20.4V41.8L0 21.4Z" fill="#c5f23a" stroke="#141516" stroke-width=".8" stroke-linejoin="round"/>';
+      s += '<g fill="#c5f23a"><circle cx="' + (c[0] - 17) + '" cy="' + (c[1] - 38) + '" r="1.3"/><circle cx="' + (c[0] + 16) + '" cy="' + (c[1] - 44) + '" r="1"/><circle cx="' + (c[0] + 19) + '" cy="' + (c[1] - 16) + '" r="1.3"/><circle cx="' + (c[0] - 20) + '" cy="' + (c[1] - 14) + '" r="1"/></g>';
+      return s;
+    }
+  };
+
+  var ATTESA = '<ellipse cx="150" cy="78" rx="26" ry="5" fill="none" stroke="#6a6b71" stroke-width="1.4" stroke-dasharray="3 3"/>' +
+    '<rect x="137" y="36" width="26" height="36" rx="3" fill="none" stroke="#6a6b71" stroke-width="1.6" stroke-dasharray="4 3"/>' +
+    '<text x="150" y="61" text-anchor="middle" font-family="Barlow Condensed, sans-serif" font-weight="700" font-size="20" fill="#6a6b71">?</text>';
+  var OMBRA = '<ellipse cx="0" cy="0" rx="27" ry="5" fill="#000" opacity=".45"/>';
+
+  // ---- Carta 2: un canale per riga. Se ne vedono 3 vuote; ogni riga compilata o tolta ne fa uscire un'altra.
+  // Finiti i canali arriva "Altro": si compila a piacere, se ne aggiunge sempre uno nuovo e non si toglie.
+  var CANALI = [
+    {n: 'Cardmarket', ph: 'Utente', da: 'Cardmarket'},
+    {n: 'CardTrader', ph: 'Utente', da: 'CardTrader'},
+    {n: 'Instagram', ph: '@profilo', da: 'Social e live'},
+    {n: 'Facebook', ph: 'Pagina'},
+    {n: 'Sito web', ph: 'Indirizzo', da: 'E-commerce'},
+    {n: 'eBay', ph: 'Utente', da: 'eBay'},
+    {n: 'Vinted', ph: 'Utente', da: 'Vinted'},
+    {n: 'TikTok', ph: '@profilo'},
+    {n: 'YouTube o Twitch', ph: 'Canale'}
+  ];
+  var boxCanali = document.getElementById('canali'), boxBolle = document.getElementById('bolle'), arteLink = document.getElementById('arte-link');
+  var coda = null, nAltro = 0;
+  var SIGLE = {'Cardmarket': 'CM', 'CardTrader': 'CT', 'Instagram': 'IG', 'Facebook': 'FB', 'Sito web': 'Web', 'eBay': 'eBay', 'Vinted': 'Vi', 'TikTok': 'TT', 'YouTube o Twitch': 'YT'};
+  var CESTINO = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5M7 7v4M9 7v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  var SPUNTA = '<svg width="16" height="16" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 7.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  function righe() { return boxCanali ? Array.prototype.slice.call(boxCanali.querySelectorAll('.canale:not(.esce)')) : []; }
+  function bolle() { return boxBolle ? Array.prototype.slice.call(boxBolle.querySelectorAll('.bolla')) : []; }
+  function valore(r) { var i = r.querySelector('.c-val'); return i ? i.value.trim() : ''; }
+  function sigla(n) { return SIGLE[n] || n.slice(0, 8); }
+  function bottoneRiga(classe, etichetta, icona) {
+    var b = document.createElement('button'); b.type = 'button'; b.className = classe;
+    b.setAttribute('aria-label', etichetta); b.innerHTML = icona; return b;
+  }
+  // Riga da decidere: nome del canale, spunta, cestino. "Altro": nome da scrivere e spunta.
+  function nuovaRiga(c) {
+    var r = document.createElement('div');
+    if (c) {
+      r.className = 'canale'; r.dataset.n = c.n; r.dataset.ph = c.ph;
+      var n = document.createElement('span'); n.className = 'c-nome'; n.innerHTML = '<span></span>'; n.firstChild.textContent = c.n;
+      r.appendChild(n);
+      r.appendChild(bottoneRiga('si', 'Sì, ci trovate su ' + c.n, SPUNTA));
+      r.appendChild(bottoneRiga('cestino', 'No, togli ' + c.n, CESTINO));
+    } else {
+      nAltro++;
+      r.className = 'canale altro'; r.dataset.ph = 'Nome o link';
+      var i = document.createElement('input'); i.type = 'text'; i.className = 'c-libero'; i.autocomplete = 'off'; i.enterKeyHint = 'next';
+      i.placeholder = 'Altro canale'; i.setAttribute('aria-label', 'Altro canale ' + nAltro + ': quale');
+      r.appendChild(i);
+      r.appendChild(bottoneRiga('si', 'Conferma questo canale', SPUNTA));
+    }
+    boxCanali.insertBefore(r, c ? boxCanali.querySelector('.canale.altro:not(.esce)') : null);
+    return r;
+  }
+  // Spuntata: il nome diventa verde e accanto compare il campo per l'account, con salva e cestino.
+  function apri(r, n, v) {
+    var id = 'c-' + Math.random().toString(36).slice(2, 8);
+    r.dataset.n = n; r.className = 'canale ok';
+    r.innerHTML = '<span class="c-nome" aria-hidden="true">' + SPUNTA + '<span></span></span><input class="c-val" id="' + id + '" type="text" autocomplete="off" enterkeyhint="done">';
+    r.querySelector('.c-nome span').textContent = sigla(n);
+    var i = r.querySelector('input'); i.placeholder = r.dataset.ph; i.value = v || '';
+    i.setAttribute('aria-label', 'Account ' + n);
+    r.appendChild(bottoneRiga('si', 'Salva ' + n, SPUNTA));
+    r.appendChild(bottoneRiga('cestino', 'Togli ' + n, CESTINO));
+    i.focus();
+  }
+  function conferma(r) {
+    var n = r.classList.contains('altro') ? r.querySelector('.c-libero').value.trim() : r.dataset.n;
+    if (!n) { r.querySelector('.c-libero').focus(); return; }
+    apri(r, n);
+    completaCanali();
+  }
+  // Salvata: la riga lascia la lista e diventa una bolla nell'illustrazione.
+  function salva(r) {
+    var b = document.createElement('button'), v = valore(r);
+    b.type = 'button'; b.className = 'bolla';
+    b.dataset.n = r.dataset.n; b.dataset.ph = r.dataset.ph; b.dataset.v = v;
+    b.innerHTML = '<b></b><span></span>';
+    b.firstChild.textContent = sigla(r.dataset.n); b.lastChild.textContent = v || r.dataset.n;
+    b.setAttribute('aria-label', 'Cambia ' + r.dataset.n + (v ? ': ' + v : ''));
+    boxBolle.appendChild(b);
+    togli(r);
+  }
+  // Toccata, la bolla torna riga in cima alla lista.
+  function riapri(b) {
+    var r = document.createElement('div');
+    r.dataset.ph = b.dataset.ph;
+    boxCanali.insertBefore(r, boxCanali.firstChild);
+    apri(r, b.dataset.n, b.dataset.v);
+    b.remove();
+    completaCanali();
+  }
+  function togli(r) {
+    var dopo = r.nextElementSibling;
+    r.classList.add('esce');
+    setTimeout(function () { r.remove(); }, riduci ? 0 : 220);
+    completaCanali();
+    avantiDa(dopo);
+  }
+  // Il fuoco va alla prossima cosa da fare: un canale da decidere, "Altro", altrimenti il bottone.
+  function avantiDa(x) {
+    for (; x; x = x.nextElementSibling) {
+      if (x.classList.contains('esce')) continue;
+      var f = x.querySelector('.c-libero') || x.querySelector('.c-val') || x.querySelector('.si');
+      if (f) { f.focus(); return; }
+    }
+    var primo = boxCanali.querySelector('.canale:not(.esce) .si, .canale:not(.esce) .c-libero');
+    (primo || bottone).focus();
+  }
+  // Tre canali da decidere alla volta; finita la coda resta sempre un "Altro" vuoto in fondo.
+  function completaCanali() {
+    if (!coda) return;
+    var aperte = righe().filter(function (r) { return !r.classList.contains('ok') && !r.classList.contains('altro'); }).length;
+    while (aperte < 3 && coda.length) { nuovaRiga(coda.shift()); aperte++; }
+    if (!coda.length && !boxCanali.querySelector('.canale.altro:not(.esce)')) nuovaRiga(null);
+    aggiornaBolle(); aggiornaBottone();
+  }
+  // Se le bolle non stanno nell'illustrazione restano solo le sigle.
+  function aggiornaBolle() {
+    if (!boxBolle) return;
+    arteLink.classList.toggle('piena', bolle().length > 0);
+    boxBolle.classList.remove('tante', 'strette');
+    ['tante', 'strette'].forEach(function (c) { if (boxBolle.scrollHeight > boxBolle.clientHeight + 1) boxBolle.classList.add(c); });
+  }
+  // Le righe si preparano quando la carta si gira: prima i canali scelti nella carta 1.
+  function preparaCanali() {
+    if (!boxCanali) return;
+    var scelti = Array.prototype.map.call(tavolo.querySelectorAll('.carta[data-k="dove"] input:checked'), function (i) { return i.value; });
+    var base = coda || CANALI.slice();
+    coda = base.filter(function (c) { return scelti.indexOf(c.da) >= 0; })
+      .concat(base.filter(function (c) { return scelti.indexOf(c.da) < 0; }));
+    completaCanali();
+  }
+  if (boxCanali) {
+    arteLink.querySelector('.attesa').innerHTML = ATTESA;
+    boxCanali.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      var r = b.closest('.canale');
+      if (b.classList.contains('cestino')) togli(r);
+      else if (r.classList.contains('ok')) salva(r);
+      else conferma(r);
+    });
+    boxBolle.addEventListener('click', function (e) { var b = e.target.closest('.bolla'); if (b) riapri(b); });
+    // Invio dentro la carta non gioca la carta: conferma "Altro" o salva l'account.
+    boxCanali.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.target.tagName !== 'INPUT') return;
+      e.preventDefault();
+      var r = e.target.closest('.canale');
+      if (e.target.classList.contains('c-libero')) conferma(r); else salva(r);
+    });
+    window.addEventListener('resize', aggiornaBolle);
+  }
+  function rispostaCanali() {
+    var dati = bolle().map(function (b) { return {n: b.dataset.n, v: b.dataset.v}; })
+      .concat(righe().filter(function (r) { return r.classList.contains('ok'); }).map(function (r) { return {n: r.dataset.n, v: valore(r)}; }));
+    return dati.map(function (d) { return d.n + (d.v ? ': ' + d.v : ''); }).join('; ');
+  }
+
+  // ---- Immagini che si compongono: un oggetto per ogni scelta (carte 1 e 3).
+  var NS = 'http://www.w3.org/2000/svg';
+  function posti(n) {
+    var r = [];
+    if (n <= 4) {
+      var sc = [1.25, 1.15, 1.05, .92][n - 1], passo = Math.min(80, 260 / n);
+      for (var i = 0; i < n; i++) r.push({x: 150 + (i - (n - 1) / 2) * passo, y: 76, s: sc});
+    } else {
+      var dietro = Math.ceil(n / 2), avanti = n - dietro;
+      for (var j = 0; j < dietro; j++) r.push({x: 150 + (j - (dietro - 1) / 2) * Math.min(62, 236 / (dietro - 1)), y: 62, s: .72});
+      for (var k = 0; k < avanti; k++) r.push({x: 150 + (k - (avanti - 1) / 2) * Math.min(68, 236 / Math.max(1, avanti - 1)) + 18, y: 82, s: .84});
+    }
+    return r;
+  }
+  function sceltePalco(k) {
+    var c = tavolo.querySelector('.carta[data-k="' + k + '"]');
+    return Array.prototype.map.call(c.querySelectorAll('input[data-art]:checked'), function (i) { return i.dataset.art; });
+  }
+  function aggiornaPalchi() {
+    tavolo.querySelectorAll('.palco').forEach(function (palco) {
+      var scelti = sceltePalco(palco.dataset.palco), pos = posti(scelti.length), presenti = {};
+      Array.prototype.forEach.call(palco.querySelectorAll('.pezzo'), function (g) {
+        if (scelti.indexOf(g.dataset.art) < 0) {
+          if (!g.classList.contains('via')) { g.classList.remove('fermo'); g.classList.add('via'); setTimeout(function () { g.remove(); }, riduci ? 0 : 260); }
+        } else if (!g.classList.contains('via')) presenti[g.dataset.art] = g;
+      });
+      var attesa = palco.querySelector('.attesa');
+      if (!scelti.length && !attesa) {
+        attesa = document.createElementNS(NS, 'g'); attesa.setAttribute('class', 'attesa');
+        attesa.innerHTML = ATTESA; palco.appendChild(attesa);
+      } else if (scelti.length && attesa) attesa.remove();
+      scelti.forEach(function (a, i) {
+        var g = presenti[a];
+        if (!g) {
+          g = document.createElementNS(NS, 'g'); g.setAttribute('class', 'pezzo'); g.dataset.art = a;
+          g.innerHTML = '<g class="dentro">' + OMBRA + '<g class="modello"><g transform="scale(1.3)">' + ISO[a]() + '</g></g></g>';
+          palco.appendChild(g);
+          g.addEventListener('animationend', function () { if (!g.classList.contains('via')) g.classList.add('fermo'); });
+          var m = g.querySelector('.modello'), bb = m.getBBox();
+          m.setAttribute('transform', 'translate(' + (-(bb.x + bb.width / 2)).toFixed(1) + ' ' + (-(bb.y + bb.height - 3)).toFixed(1) + ')');
+          presenti[a] = g;
+        }
+        g.style.transform = 'translate(' + pos[i].x + 'px,' + pos[i].y + 'px) scale(' + pos[i].s + ')';
+      });
+      // quelli dietro si disegnano prima; si spostano solo se l'ordine cambia davvero
+      var ordine = scelti.map(function (a, i) { return {a: a, y: pos[i].y}; }).sort(function (x, y) { return x.y - y.y; })
+        .map(function (o) { return presenti[o.a]; });
+      var ora = Array.prototype.filter.call(palco.querySelectorAll('.pezzo'), function (g) { return !g.classList.contains('via'); });
+      if (ordine.some(function (g, i) { return ora[i] !== g; })) ordine.forEach(function (g) { palco.appendChild(g); });
+    });
+  }
+
+  // Le immagini fisse (carte 4, 5 e fine turno) si centrano nella scena con l'altezza indicata.
+  tavolo.querySelectorAll('[data-statico]').forEach(function (g) {
+    g.innerHTML = '<g class="modello">' + ISO[g.dataset.statico]() + '</g>';
+    var m = g.firstChild, bb = m.getBBox(), k = +g.dataset.h / bb.height;
+    m.insertAdjacentHTML('afterbegin', '<ellipse cx="' + (bb.x + bb.width / 2).toFixed(1) + '" cy="' + (bb.y + bb.height - 2).toFixed(1) + '" rx="' + (bb.width * .5).toFixed(1) + '" ry="4" fill="#000" opacity=".45"/>');
+    g.setAttribute('transform', 'translate(' + (150 - (bb.x + bb.width / 2) * k).toFixed(1) + ' ' + (50 - (bb.y + bb.height / 2) * k).toFixed(1) + ') scale(' + k.toFixed(3) + ')');
+  });
+
+  function risposta(c) {
+    if (c.dataset.k === 'link') return rispostaCanali();
+    var scelte = Array.prototype.map.call(c.querySelectorAll('input[type=checkbox]:checked'), function (i) { return i.value; });
+    if (scelte.length) return scelte.join(', ');
+    var t = c.querySelector('input[type=text], textarea');
+    return t ? t.value.trim() : '';
+  }
+
+  function rel(el) {
+    var r = el.getBoundingClientRect(), t = tavolo.getBoundingClientRect();
+    return {x: r.left - t.left, y: r.top - t.top, w: r.width, h: r.height};
+  }
+
+  // Mette ogni carta al suo posto: al centro quella attiva, tappate quelle giocate, scoperte e storte quelle scartate
+  // nel cimitero, coperte le altre nel mazzo.
+  var STORTE = [-5, 4, -2, 6, -3];
+  function disponi() {
+    var A = rel(slotAttiva), M = rel(slotMazzo), C = rel(slotCimitero);
+    var ax = A.x + A.w / 2, ay = A.y + A.h / 2, nelMazzo = 0;
+    carte.forEach(function (c) {
+      c.style.left = A.x + 'px'; c.style.top = A.y + 'px';
+      c.style.width = A.w + 'px'; c.style.height = A.h + 'px';
+      var tr, coperta = false, z;
+      var morta = cimitero.indexOf(c.dataset.k);
+      if (c === attiva) { tr = 'none'; z = 40; }
+      else if (morta >= 0) {
+        tr = 'translate(' + (C.x + C.w / 2 - ax + morta * 1.5) + 'px,' + (C.y + C.h / 2 - ay - morta * 1.5) + 'px) rotate(' + STORTE[morta % 5] + 'deg) scale(' + (C.w / A.w) + ')';
+        z = 20 + morta;
+      }
+      else if (giocata[c.dataset.k]) {
+        var T = rel(slot[c.dataset.k].querySelector('.impronta'));
+        var dx = T.x + T.w / 2 - ax, dy = T.y + T.h / 2 - ay;
+        // Finito il turno le carte si stappano: restano nella zona, dritte.
+        tr = spedito ? 'translate(' + dx + 'px,' + dy + 'px) scale(' + (T.h / A.h) + ')'
+                     : 'translate(' + dx + 'px,' + dy + 'px) rotate(90deg) scale(' + (T.w / A.h) + ')';
+        z = 10;
+      } else {
+        var off = Math.min(nelMazzo, 4) * 2;
+        tr = 'translate(' + (M.x + M.w / 2 - ax + off) + 'px,' + (M.y + M.h / 2 - ay + off) + 'px) scale(' + (M.w / A.w) + ')';
+        coperta = true; z = 30 - nelMazzo; nelMazzo++;
+      }
+      c.style.transform = tr; c.style.zIndex = z;
+      c.classList.toggle('coperta', coperta);
+      c.classList.toggle('scartata', morta >= 0 && c !== attiva);
+      var fuori = c !== attiva || spedito && c !== fine;
+      c.inert = fuori;
+      if (fuori) c.setAttribute('aria-hidden', 'true'); else c.removeAttribute('aria-hidden');
+    });
+    document.getElementById('n-mazzo').textContent = nelMazzo;
+    document.getElementById('n-cimitero').textContent = cimitero.length;
+    slotCimitero.disabled = !cimitero.length || spedito;
+    slotCimitero.setAttribute('aria-label', cimitero.length ? 'Cimitero, ' + cimitero.length + (cimitero.length > 1 ? ' carte' : ' carta') + ': riprendi l\'ultima scartata' : 'Cimitero vuoto');
+    aggiornaBottone();
+  }
+
+  function aggiornaBottone() {
+    if (spedito) { bottone.hidden = true; return; }
+    if (!attiva) return;
+    if (attiva === fine) { bottone.textContent = 'Invia le risposte'; bottone.classList.remove('scarta'); return; }
+    var piena = !!risposta(attiva);
+    bottone.textContent = piena ? 'Gioca la carta' : 'Scarta';
+    bottone.classList.toggle('scarta', !piena);
+  }
+
+  var telefono = window.matchMedia('(max-width:760px)');
+  function pesca(c, annuncia, prima) {
+    attiva = c;
+    if (cimitero.indexOf(c.dataset.k) >= 0) cimitero.splice(cimitero.indexOf(c.dataset.k), 1);
+    if (c.dataset.k === 'link') preparaCanali();
+    disponi();
+    // Sul telefono la carta nuova arriva in cima allo schermo, con il bottone sotto a portata di pollice.
+    if (annuncia && telefono.matches) {
+      var y = tavolo.getBoundingClientRect().top + window.pageYOffset - 8;
+      if (Math.abs(window.pageYOffset - y) > 4) window.scrollTo({top: y, behavior: riduci ? 'auto' : 'smooth'});
+    }
+    if (annuncia) {
+      stato.textContent = (prima || '') + (c === fine ? (prima ? 'Ultima carta.' : 'Ultima carta. Puoi riprendere ogni carta sul tavolo.')
+                                     : 'Carta ' + (domande.indexOf(c) + 1) + ' di ' + N + (prima ? '.' : '. Puoi riprendere ogni carta sul tavolo.'));
+      setTimeout(function () { c.querySelector('.pcard-name').focus({preventScroll: true}); }, riduci ? 0 : 500);
+    }
+  }
+
+  function prossima() {
+    for (var i = 0; i < N; i++) { var k = domande[i].dataset.k; if (!giocata[k] && cimitero.indexOf(k) < 0) return domande[i]; }
+    return fine;
+  }
+
+  // Con una risposta la carta va in gioco; senza, la si scarta al cimitero.
+  function gioca() {
+    var k = attiva.dataset.k, r = risposta(attiva);
+    if (!r) { cimitero.push(k); pesca(prossima(), true, 'Carta scartata. '); return; }
+    giocata[k] = true;
+    var b = slot[k].querySelector('.riprendi');
+    b.disabled = false;
+    b.querySelector('.r-risp').textContent = r;
+    b.setAttribute('aria-label', 'Cambia la risposta: ' + attiva.querySelector('.pcard-name').textContent);
+    pesca(prossima(), true);
+  }
+
+  // Una carta in gioco torna in mano: quella che avevi davanti torna nel mazzo.
+  tavolo.querySelectorAll('.riprendi').forEach(function (b) {
+    b.addEventListener('click', function () {
+      if (spedito) return;
+      var k = b.parentNode.dataset.k;
+      giocata[k] = false; b.disabled = true;
+      pesca(tavolo.querySelector('.carta[data-k="' + k + '"]'), true);
+    });
+  });
+
+  // Dal cimitero si riprende l'ultima carta scartata.
+  slotCimitero.addEventListener('click', function () {
+    if (spedito || !cimitero.length) return;
+    pesca(tavolo.querySelector('.carta[data-k="' + cimitero[cimitero.length - 1] + '"]'), true);
+  });
+
+  // Tastiera: Ctrl/Cmd+Invio gioca la carta (all'ultima invia). Invio su un'opzione la seleziona invece di giocare.
+  // Invio nel campo del nome porta al consenso, se manca, invece di tentare l'invio.
+  form.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    if (e.ctrlKey || e.metaKey) { e.preventDefault(); if (!bottone.disabled && !spedito) bottone.click(); return; }
+    if (e.target.type === 'checkbox') { e.preventDefault(); e.target.click(); return; }
+    if (e.target === nome && !privacy.checked) { e.preventDefault(); privacy.focus(); }
+  });
+
+  form.addEventListener('input', function () { aggiornaBottone(); aggiornaPalchi(); });
+  form.addEventListener('change', function () { aggiornaBottone(); aggiornaPalchi(); });
+
+  // Il layout cambia con la finestra: le carte si riposizionano senza animazione.
+  var rifai;
+  window.addEventListener('resize', function () {
+    tavolo.classList.add('senza-anim'); disponi();
+    clearTimeout(rifai); rifai = setTimeout(function () { tavolo.classList.remove('senza-anim'); }, 100);
+  });
+
+  aggiornaPalchi();
+
+  // Partenza: tutte nel mazzo, poi si pesca la prima.
+  tavolo.classList.add('senza-anim');
+  attiva = null; disponi();
+  requestAnimationFrame(function () {
+    requestAnimationFrame(function () {
+      tavolo.classList.remove('senza-anim');
+      setTimeout(function () { pesca(domande[0], false); }, riduci ? 0 : 350);
+    });
+  });
+
+  // ---- Invio ----
+  function raccogli() {
+    var dati = {da: da, nome: nome.value.trim(), risposte: {}};
+    domande.forEach(function (c) { dati.risposte[c.dataset.campo] = risposta(c); });
+    return dati;
+  }
+
+  function mostra(id, si) { document.getElementById(id).hidden = !si; }
+
+  // Oggi le risposte arrivano per mail con web3forms, come il modulo della landing.
+  // Quando il CRM avrà POST /api/lead basta cambiare questa funzione: dati è già l'oggetto da mandare.
+  function invia(dati) {
+    var fd = new FormData();
+    fd.append('access_key', 'c37c6102-7838-48f9-a68e-770cd5c8535b');
+    fd.append('subject', 'Risposte prima della call – ' + (dati.da || dati.nome || 'senza nome'));
+    fd.append('from_name', 'Landing GGDB');
+    fd.append('Provenienza', dati.da);
+    fd.append('Nome', dati.nome);
+    Object.keys(dati.risposte).forEach(function (k) { fd.append(k, dati.risposte[k]); });
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var stop = setTimeout(function () { if (ctrl) ctrl.abort(); }, 12000);
+    return fetch('https://api.web3forms.com/submit', {method: 'POST', body: fd, headers: {Accept: 'application/json'}, signal: ctrl ? ctrl.signal : undefined})
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return r.ok && j.success !== false; }); })
+      .catch(function () { return false; })
+      .then(function (ok) { clearTimeout(stop); return ok; });
+  }
+
+  var tentato = false, inviando = false;
+  function controlla() {
+    var vuoto = !domande.some(function (c) { return risposta(c); });
+    var noPriv = !privacy.checked;
+    mostra('err-vuoto', vuoto); mostra('err-privacy', noPriv);
+    return noPriv ? privacy : vuoto ? true : null;
+  }
+  form.addEventListener('input', function () { if (tentato) controlla(); });
+  form.addEventListener('change', function () { if (tentato) controlla(); });
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (attiva !== fine) { gioca(); return; }
+    tentato = true;
+    var primo = controlla();
+    if (primo) { if (primo.focus) primo.focus(); return; }
+    if (inviando || form.querySelector('[name="botcheck"]').checked) return;
+    inviando = true; bottone.disabled = true; bottone.textContent = 'Invio in corso…';
+    var dati = raccogli();
+    invia(dati).then(function (ok) {
+      inviando = false; bottone.disabled = false;
+      if (ok) {
+        spedito = true;
+        mostra('invio', false); mostra('grazie', true);
+        stato.textContent = 'Risposte inviate.';
+        disponi();
+        fine.querySelector('.pcard-name').focus({preventScroll: true});
+      } else { aggiornaBottone(); alternativa(dati); }
+    });
+  });
+
+  // Se il servizio non risponde, le risposte partono su WhatsApp con un tocco.
+  function alternativa(dati) {
+    var vecchio = document.getElementById('form-fallito');
+    if (vecchio) vecchio.remove();
+    var righe = ['Ciao! Il modulo non è partito, ecco le mie risposte' + (dati.da ? ' (' + dati.da + ')' : '') + ':', 'Nome: ' + (dati.nome || '-')];
+    Object.keys(dati.risposte).forEach(function (k) { righe.push(k + ': ' + (dati.risposte[k] || '-')); });
+    var box = document.createElement('div');
+    box.id = 'form-fallito'; box.setAttribute('role', 'alert');
+    var p = document.createElement('p');
+    p.textContent = 'Non siamo riusciti a inviare le risposte. Mandacele su WhatsApp, il messaggio è già pronto.';
+    var a = document.createElement('a');
+    a.href = 'https://wa.me/393336397137?text=' + encodeURIComponent(righe.join('\n'));
+    a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Invia su WhatsApp';
+    box.appendChild(p); box.appendChild(a);
+    document.querySelector('.azioni').appendChild(box);
+  }
+})();
+</script>
+</body>
+</html>
