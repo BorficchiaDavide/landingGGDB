@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Prima della call – GGDB</title>
-<meta name="description" content="Quattro carte da giocare prima della call con GGDB.">
+<meta name="description" content="Le carte da giocare prima della call con GGDB.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231b1c1e'/%3E%3Cpath d='M9 6l7 9v11l-7-9z' fill='%23c5f23a'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="styles.css">
 <style>
@@ -13,7 +13,9 @@
  * Domande prima della call, come una partita a carte.
  * Le carte partono coperte nel mazzo. Si pesca la prima: arriva al centro e si gira.
  * Si risponde e la si gioca: si tappa (ruota di 90°) e va nella zona "In gioco", da cui si riprende con un tocco.
- * L'ultima carta è l'invio. Si arriva da un link con ?da=<ID lead>; con &link=1 compare anche la carta "Dove ti troviamo".
+ * L'ultima carta è l'invio. Si arriva da un link con ?t=<token del lead>: un token casuale, generato una volta per lead
+ * e segnato accanto al suo ID nell'elenco dei lead (l'ID resta interno, perché in sequenza si indovina).
+ * Senza token il nome è obbligatorio. Con &link=1 compare anche la carta "Dove ti troviamo".
  * Posizioni e animazioni sono calcolate dallo script sugli spazi del tavolo (.slot-*): le carte sono assolute sopra.
  */
 .page-head .nav-in{max-width:var(--max)}
@@ -348,6 +350,7 @@
 <p class="pc-type"><span>Invio</span><svg class="pc-set" aria-hidden="true" viewBox="296 3 30 65"><path d="M300 7 L322 35 V64 L300 36 Z"></path></svg></p>
 <div class="pc-text" id="invio">
 <div class="field"><label class="pc-rule" for="f-nome">Il tuo nome, o come ti piace farti chiamare</label><input id="f-nome" type="text" autocomplete="name" placeholder="Facoltativo"></div>
+<p class="err" id="err-nome" hidden>Scrivi il tuo nome per inviare.</p>
 <div class="consent">
 <input id="f-privacy" type="checkbox">
 <label for="f-privacy">Ho letto l'<a href="privacy.html" target="_blank">informativa privacy</a> e acconsento all'uso delle risposte per preparare la call.</label>
@@ -381,7 +384,12 @@
   var riduci = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   var param = new URLSearchParams(location.search);
-  var da = (param.get('da') || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 12);
+  var t = (param.get('t') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+  // Senza token non sappiamo di chi sono le risposte: il nome diventa obbligatorio.
+  if (!t) {
+    nome.required = true; nome.placeholder = 'Obbligatorio';
+    nome.setAttribute('aria-describedby', 'err-nome');
+  }
   // "Dove ti troviamo" serve solo a chi ha appena cambiato canali: compare con &link=1.
   if (param.get('link') !== '1') {
     tavolo.querySelector('.carta[data-k="link"]').remove();
@@ -588,13 +596,13 @@
   // ---- Carta 2: un canale per riga. Se ne vedono 3 vuote; ogni riga compilata o tolta ne fa uscire un'altra.
   // Finiti i canali arriva "Altro": si compila a piacere, se ne aggiunge sempre uno nuovo e non si toglie.
   var CANALI = [
-    {n: 'Cardmarket', ph: 'Utente', da: 'Cardmarket'},
-    {n: 'CardTrader', ph: 'Utente', da: 'CardTrader'},
-    {n: 'Instagram', ph: '@profilo', da: 'Social e live'},
+    {n: 'Cardmarket', ph: 'Utente', scelta: 'Cardmarket'},
+    {n: 'CardTrader', ph: 'Utente', scelta: 'CardTrader'},
+    {n: 'Instagram', ph: '@profilo', scelta: 'Social e live'},
     {n: 'Facebook', ph: 'Pagina'},
-    {n: 'Sito web', ph: 'Indirizzo', da: 'E-commerce'},
-    {n: 'eBay', ph: 'Utente', da: 'eBay'},
-    {n: 'Vinted', ph: 'Utente', da: 'Vinted'},
+    {n: 'Sito web', ph: 'Indirizzo', scelta: 'E-commerce'},
+    {n: 'eBay', ph: 'Utente', scelta: 'eBay'},
+    {n: 'Vinted', ph: 'Utente', scelta: 'Vinted'},
     {n: 'TikTok', ph: '@profilo'},
     {n: 'YouTube o Twitch', ph: 'Canale'}
   ];
@@ -706,8 +714,8 @@
     if (!boxCanali) return;
     var scelti = Array.prototype.map.call(tavolo.querySelectorAll('.carta[data-k="dove"] input:checked'), function (i) { return i.value; });
     var base = coda || CANALI.slice();
-    coda = base.filter(function (c) { return scelti.indexOf(c.da) >= 0; })
-      .concat(base.filter(function (c) { return scelti.indexOf(c.da) < 0; }));
+    coda = base.filter(function (c) { return scelti.indexOf(c.scelta) >= 0; })
+      .concat(base.filter(function (c) { return scelti.indexOf(c.scelta) < 0; }));
     completaCanali();
   }
   if (boxCanali) {
@@ -943,21 +951,23 @@
 
   // ---- Invio ----
   function raccogli() {
-    var dati = {da: da, nome: nome.value.trim(), risposte: {}};
+    var dati = {t: t, nome: nome.value.trim(), risposte: {}};
     domande.forEach(function (c) { dati.risposte[c.dataset.campo] = risposta(c); });
     return dati;
   }
 
   function mostra(id, si) { document.getElementById(id).hidden = !si; }
 
-  // Oggi le risposte arrivano per mail con web3forms, come il modulo della landing.
-  // Quando il CRM avrà POST /api/lead basta cambiare questa funzione: dati è già l'oggetto da mandare.
+  // Oggi le risposte arrivano per mail con web3forms, come il modulo della landing: il token sta nell'oggetto
+  // e in Provenienza, e dall'elenco dei lead si risale all'ID.
+  // Quando il CRM avrà POST /api/lead basta cambiare questa funzione: dati ({t, nome, risposte}) è già l'oggetto
+  // da mandare. L'endpoint cerca il lead solo per token e aggiunge le risposte senza toccare il resto del lead.
   function invia(dati) {
     var fd = new FormData();
     fd.append('access_key', 'c37c6102-7838-48f9-a68e-770cd5c8535b');
-    fd.append('subject', 'Risposte prima della call – ' + (dati.da || dati.nome || 'senza nome'));
+    fd.append('subject', 'Risposte prima della call – ' + (dati.t || dati.nome));
     fd.append('from_name', 'Landing GGDB');
-    fd.append('Provenienza', dati.da);
+    fd.append('Provenienza', dati.t);
     fd.append('Nome', dati.nome);
     Object.keys(dati.risposte).forEach(function (k) { fd.append(k, dati.risposte[k]); });
     var ctrl = window.AbortController ? new AbortController() : null;
@@ -971,9 +981,10 @@
   var tentato = false, inviando = false;
   function controlla() {
     var vuoto = !domande.some(function (c) { return risposta(c); });
-    var noPriv = !privacy.checked;
-    mostra('err-vuoto', vuoto); mostra('err-privacy', noPriv);
-    return noPriv ? privacy : vuoto ? true : null;
+    var noNome = !t && !nome.value.trim(), noPriv = !privacy.checked;
+    mostra('err-nome', noNome); mostra('err-vuoto', vuoto); mostra('err-privacy', noPriv);
+    if (noNome) nome.setAttribute('aria-invalid', 'true'); else nome.removeAttribute('aria-invalid');
+    return noNome ? nome : noPriv ? privacy : vuoto ? true : null;
   }
   form.addEventListener('input', function () { if (tentato) controlla(); });
   form.addEventListener('change', function () { if (tentato) controlla(); });
@@ -1003,7 +1014,7 @@
   function alternativa(dati) {
     var vecchio = document.getElementById('form-fallito');
     if (vecchio) vecchio.remove();
-    var righe = ['Ciao! Il modulo non è partito, ecco le mie risposte' + (dati.da ? ' (' + dati.da + ')' : '') + ':', 'Nome: ' + (dati.nome || '-')];
+    var righe = ['Ciao! Il modulo non è partito, ecco le mie risposte' + (dati.t ? ' (' + dati.t + ')' : '') + ':', 'Nome: ' + (dati.nome || '-')];
     Object.keys(dati.risposte).forEach(function (k) { righe.push(k + ': ' + (dati.risposte[k] || '-')); });
     var box = document.createElement('div');
     box.id = 'form-fallito'; box.setAttribute('role', 'alert');
